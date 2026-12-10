@@ -77,6 +77,9 @@ Private NoticeCaption As String
 Private NoticeDetail As String
 Private TraceIncomplete As Boolean
 
+' Excel, to hear when the traced workbook closes (see HostApp_WorkbookBeforeClose)
+Private WithEvents HostApp As Excel.Application
+
 ' Resizer functionality
 Private FormResizer As clResizer
 Private MinWidth As Single
@@ -880,7 +883,7 @@ Private Function HandleNavigationKey(ByVal keyValue As Integer, ByVal Shift As I
                 ' a warning).
                 nodeIndex = SelectedNodeIndex()
                 If nodeIndex > 0 Then
-                    If NavigateToCell(NodeAddress(nodeIndex)) Then
+                    If NavigateToCell(nodeIndex) Then
                         RememberWindowSize
                         TraceHistory.Add Me
                         If TraceUtils.ShowTracePrecedents(TraceHistory) Then
@@ -980,7 +983,7 @@ End Sub
 ' Row selected: go to the cell, with the formula card showing the formula
 ' that links it into the tree
 Private Sub SelectNode(ByVal nodeIndex As Integer)
-    If NavigateToCell(NodeAddress(nodeIndex)) Then ShowFormulaContext nodeIndex
+    If NavigateToCell(nodeIndex) Then ShowFormulaContext nodeIndex
 End Sub
 
 ' First list row matching the filter (the traced cell when there is no filter)
@@ -1096,6 +1099,39 @@ End Sub
 Public Sub CloseQuietly()
     SwitchingWindows = True
     Unload Me
+End Sub
+
+' True while the workbook of the traced cell is open (see
+' TraceUtils.TraceSessionOpen). Found by name first, so the cell of a closed
+' workbook is not touched; the cell itself is read only to tell a file
+' reopened under the same name, whose cells it no longer is.
+Public Function TracedBookOpen() As Boolean
+    Dim book As Workbook
+    Dim bookName As String
+    If TracedCell Is Nothing Then Exit Function
+    For Each book In Application.Workbooks
+        If book.Name = RootBook Then
+            On Error Resume Next
+            bookName = TracedCell.Worksheet.Parent.Name
+            TracedBookOpen = (Err.Number = 0 And bookName = RootBook)
+            Exit Function
+        End If
+    Next book
+End Function
+
+' The traced workbook is closing: the window on screen turns off Focus Cell
+' while a workbook is still open to switch it in, and has TraceUtils check,
+' once the close is over, whether the session has ended. The workbook is
+' known by the traced cell's, so also after Save As gave it another name.
+Private Sub HostApp_WorkbookBeforeClose(ByVal Wb As Workbook, Cancel As Boolean)
+    Dim tracedBook As String
+    If Not Me.Visible Then Exit Sub
+    On Error Resume Next
+    tracedBook = TracedCell.Worksheet.Parent.Name
+    On Error GoTo 0
+    If Wb.Name <> tracedBook Then Exit Sub
+    TraceUtils.EndTraceFocusCell
+    TraceUtils.CheckTraceSessionSoon
 End Sub
 
 ' ---------------------------------------------------------------------------
@@ -1434,48 +1470,25 @@ Private Function ShortAddress(ByVal nodeText As String) As String
     End If
 End Function
 
-' Navigate to a cell address. Returns True if the cell was selected.
-Private Function NavigateToCell(precedentAddress As String) As Boolean
-    On Error Resume Next
-
+' Go to a tree row's cell, in its own workbook and sheet. Excel goes back to
+' the traced workbook if another is active, but never on to a third one: on
+' Windows this window stays with the workbook window it opened over, and
+' another could come to the front over it. Returns True if the cell was
+' selected.
+Private Function NavigateToCell(ByVal nodeIndex As Integer) As Boolean
     Dim target As Range
+    Dim bookName As String
+    Set target = NodeRange(nodeIndex)
+    If target Is Nothing Then Exit Function
 
-    ' Parse out sheet name and cell address
-    Dim exclamationPosition As Integer
-    exclamationPosition = InStr(precedentAddress, "!")
-
-    If exclamationPosition > 0 Then
-        Dim sheetName As String
-        Dim cellAddress As String
-
-        ' Handle external references like [Workbook]Sheet!Address
-        If InStr(precedentAddress, "[") > 0 Then
-            ' External reference format: [Workbook]Sheet!Address
-            sheetName = Mid(precedentAddress, InStrRev(precedentAddress, "]") + 1, exclamationPosition - InStrRev(precedentAddress, "]") - 1)
-        Else
-            ' Simple format: Sheet!Address
-            sheetName = Left(precedentAddress, exclamationPosition - 1)
-        End If
-
-        cellAddress = Mid(precedentAddress, exclamationPosition + 1)
-
-        ' Clean up sheet name
-        If Right(sheetName, 1) = "'" Then
-            sheetName = Left(sheetName, Len(sheetName) - 1)
-        End If
-        If Left(sheetName, 1) = "'" Then
-            sheetName = Mid(sheetName, 2)
-        End If
-
-        ' Navigate to the cell
-        Worksheets(sheetName).Activate
-        Set target = Worksheets(sheetName).Range(cellAddress)
-    Else
-        ' No sheet specified - assume current sheet
-        Set target = Range(precedentAddress)
+    On Error Resume Next
+    bookName = target.Worksheet.Parent.Name
+    If bookName <> ActiveWorkbook.Name Then
+        If bookName <> RootBook Then Exit Function
+        target.Worksheet.Parent.Activate
     End If
+    target.Worksheet.Activate
     target.Select
-
     NavigateToCell = (Err.Number = 0)
     On Error GoTo 0
 End Function
@@ -1892,6 +1905,7 @@ Public Sub ShowAtDefaultPosition()
     LastHeight = Me.Height
 
     On Error GoTo 0
+    Set HostApp = Application
     Me.Show vbModeless
 End Sub
 
@@ -1922,7 +1936,8 @@ Private Sub UserForm_Resize()
 End Sub
 
 ' Closing the window (Esc or the close button) ends the drill-down: close
-' the hidden windows kept for Shift+Enter as well
+' the hidden windows kept for Shift+Enter as well, and turn off the Focus
+' Cell the session turned on
 Private Sub UserForm_QueryClose(Cancel As Integer, CloseMode As Integer)
     RememberWindowSize
     If SwitchingWindows Then Exit Sub
@@ -1932,6 +1947,7 @@ Private Sub UserForm_QueryClose(Cancel As Integer, CloseMode As Integer)
         hiddenWindow.CloseQuietly
     Next hiddenWindow
     Set TraceHistory = New Collection
+    TraceUtils.EndTraceFocusCell
 End Sub
 
 Private Sub UserForm_Terminate()

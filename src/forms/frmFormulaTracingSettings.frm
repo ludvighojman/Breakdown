@@ -5,6 +5,8 @@ Private lblMaxDepth As MSForms.Label
 Private txtSafetyLimit As MSForms.TextBox
 Private lblSafetyLimit As MSForms.Label
 Private txtSecondLevelThreshold As MSForms.TextBox
+Private chkSecondLevel As MSForms.CheckBox
+Private chkLargeTraceWarning As MSForms.CheckBox
 Private optThemeDark As MSForms.OptionButton
 Private optThemeLight As MSForms.OptionButton
 Private btnSave As MSForms.CommandButton
@@ -93,21 +95,29 @@ Public Sub InitializeInPanel(parentFrame As MSForms.Frame)
         .ForeColor = &H808080
     End With
 
-    ' Most direct precedents for which the trace goes past the first level
+    ' Whether traces go past the first level (off by default)
+    Set chkSecondLevel = AddCheckBox(parentFrame, "chkSecondLevel", "Enable second-level tracing", 140, _
+                                     TraceUtils.SecondLevelTracingEnabled())
+    AddNote parentFrame, "lblSecondLevelDesc", 158, 34, _
+            "Also lists the precedents of each direct precedent (and the dependents of each direct " & _
+            "dependent), down to the Maximum Trace Depth. Can be slow on large models. Off: a trace " & _
+            "lists the direct ones only; press Enter on one to trace from there."
+
+    ' Most direct precedents (or dependents) for which the trace goes past the first level
     Dim lblSecondLevelThreshold As MSForms.Label
     Set lblSecondLevelThreshold = parentFrame.Controls.Add("Forms.Label.1", "lblSecondLevelThreshold")
     With lblSecondLevelThreshold
         .Left = 10
-        .Top = 140
+        .Top = 198
         .Width = 300
         .Height = 15
-        .Caption = "Second-level precedent tracing threshold:"
+        .Caption = "Second-level tracing threshold:"
     End With
 
     Set txtSecondLevelThreshold = parentFrame.Controls.Add("Forms.TextBox.1", "txtSecondLevelThreshold")
     With txtSecondLevelThreshold
         .Left = 10
-        .Top = 160
+        .Top = 218
         .Width = 100
         .Height = 20
         .text = CStr(TraceUtils.SecondLevelThreshold())
@@ -117,23 +127,31 @@ Public Sub InitializeInPanel(parentFrame As MSForms.Frame)
     Set lblSecondLevelThresholdDesc = parentFrame.Controls.Add("Forms.Label.1", "lblSecondLevelThresholdDesc")
     With lblSecondLevelThresholdDesc
         .Left = 120
-        .Top = 160
+        .Top = 218
         .Width = 280
         .Height = 48
         .WordWrap = True
-        .Caption = "Maximum number of direct precedents for which second-level precedent tracing is " & _
-                   "automatically enabled. Cells exceeding this threshold will trigger a performance " & _
-                   "warning and use first-level tracing only."
+        .Caption = "Maximum number of direct precedents (or dependents) for which second-level " & _
+                   "tracing is automatically enabled, when it is on. Cells exceeding this threshold " & _
+                   "use first-level tracing only."
         .Font.Size = 8
         .ForeColor = &H808080
     End With
+
+    ' Whether to ask before tracing a cell over the threshold (off by default)
+    Set chkLargeTraceWarning = AddCheckBox(parentFrame, "chkLargeTraceWarning", _
+                                           "Warn before tracing cells over the threshold", 274, _
+                                           TraceUtils.LargeTraceWarningEnabled())
+    AddNote parentFrame, "lblLargeTraceWarningDesc", 292, 24, _
+            "Asks before tracing a cell with more direct precedents or dependents than the threshold. " & _
+            "Off: such a cell is traced one level deep without asking."
 
     ' Theme of the trace windows
     Dim lblTheme As MSForms.Label
     Set lblTheme = parentFrame.Controls.Add("Forms.Label.1", "lblTheme")
     With lblTheme
         .Left = 10
-        .Top = 218
+        .Top = 326
         .Width = 300
         .Height = 15
         .Caption = "Trace window theme:"
@@ -147,7 +165,7 @@ Public Sub InitializeInPanel(parentFrame As MSForms.Frame)
     Set btnSave = parentFrame.Controls.Add("Forms.CommandButton.1", "btnSave")
     With btnSave
         .Left = 10
-        .Top = 278
+        .Top = 384
         .Width = 100
         .Height = 25
         .Caption = "Save Settings"
@@ -157,7 +175,7 @@ Public Sub InitializeInPanel(parentFrame As MSForms.Frame)
     Set btnReset = parentFrame.Controls.Add("Forms.CommandButton.1", "btnReset")
     With btnReset
         .Left = 120
-        .Top = 278
+        .Top = 384
         .Width = 100
         .Height = 25
         .Caption = "Reset to Default"
@@ -169,6 +187,39 @@ Public Sub InitializeInPanel(parentFrame As MSForms.Frame)
     
 End Sub
 
+' A setting that is on or off
+Private Function AddCheckBox(parentFrame As MSForms.Frame, ctlName As String, captionText As String, _
+                             ByVal topPos As Single, ByVal isOn As Boolean) As MSForms.CheckBox
+    Dim chk As MSForms.CheckBox
+    Set chk = parentFrame.Controls.Add("Forms.CheckBox.1", ctlName)
+    With chk
+        .Left = 10
+        .Top = topPos
+        .Width = 390
+        .Height = 18
+        .Caption = captionText
+        .Value = isOn
+    End With
+    Set AddCheckBox = chk
+End Function
+
+' A grey explanation under a check box, lined up with its caption
+Private Sub AddNote(parentFrame As MSForms.Frame, ctlName As String, ByVal topPos As Single, _
+                    ByVal noteHeight As Single, captionText As String)
+    Dim note As MSForms.Label
+    Set note = parentFrame.Controls.Add("Forms.Label.1", ctlName)
+    With note
+        .Left = 28
+        .Top = topPos
+        .Width = 372
+        .Height = noteHeight
+        .WordWrap = True
+        .Caption = captionText
+        .Font.Size = 8
+        .ForeColor = &H808080
+    End With
+End Sub
+
 ' One of the Dark / Light choices; the two share a group, so picking one
 ' clears the other
 Private Function AddThemeOption(parentFrame As MSForms.Frame, ctlName As String, captionText As String, ByVal leftPos As Single) As MSForms.OptionButton
@@ -176,7 +227,7 @@ Private Function AddThemeOption(parentFrame As MSForms.Frame, ctlName As String,
     Set opt = parentFrame.Controls.Add("Forms.OptionButton.1", ctlName)
     With opt
         .Left = leftPos
-        .Top = 236
+        .Top = 344
         .Width = 65
         .Height = 18
         .Caption = captionText
@@ -234,12 +285,13 @@ Public Sub btnSave_Click()
     End If
 
     If Not TraceUtils.IsPositiveWholeNumber(Trim$(txtSecondLevelThreshold.text)) Then
-        MsgBox "Second-level precedent tracing threshold must be a whole number of 1 or more.", vbExclamation
+        MsgBox "Second-level tracing threshold must be a whole number of 1 or more.", vbExclamation
         Exit Sub
     End If
     
     ' Save to registry
-    SaveFormulaTracingSettings maxDepth, safetyLimit, CLng(Trim$(txtSecondLevelThreshold.text)), SelectedTheme()
+    SaveFormulaTracingSettings maxDepth, safetyLimit, CLng(Trim$(txtSecondLevelThreshold.text)), _
+                               (chkSecondLevel.Value = True), (chkLargeTraceWarning.Value = True), SelectedTheme()
     
     MsgBox "Formula Tracing settings saved. They apply to the next trace window you open.", vbInformation
     Exit Sub
@@ -256,7 +308,9 @@ Public Sub btnReset_Click()
     result = MsgBox("Reset Formula Tracing settings to default values?" & vbNewLine & _
                    "Max Depth: 10" & vbNewLine & _
                    "Safety Limit: 100" & vbNewLine & _
+                   "Second-level tracing: Off" & vbNewLine & _
                    "Second-level threshold: " & DEFAULT_SECOND_LEVEL_THRESHOLD & vbNewLine & _
+                   "Warning over the threshold: Off" & vbNewLine & _
                    "Theme: Dark", vbYesNo + vbQuestion, "Reset Settings")
     
     If result = vbYes Then
@@ -264,10 +318,12 @@ Public Sub btnReset_Click()
         txtMaxDepth.text = "10"
         txtSafetyLimit.text = "100"
         txtSecondLevelThreshold.text = CStr(DEFAULT_SECOND_LEVEL_THRESHOLD)
+        chkSecondLevel.Value = False
+        chkLargeTraceWarning.Value = False
         ShowTheme "Dark"
         
         ' Save defaults to registry
-        SaveFormulaTracingSettings 10, 100, DEFAULT_SECOND_LEVEL_THRESHOLD, "Dark"
+        SaveFormulaTracingSettings 10, 100, DEFAULT_SECOND_LEVEL_THRESHOLD, False, False, "Dark"
         
         MsgBox "Settings reset to default values!", vbInformation
     End If
@@ -291,13 +347,16 @@ Private Function GetSavedSafetyLimit() As String
     On Error GoTo 0
 End Function
 
-Private Sub SaveFormulaTracingSettings(maxDepth As Long, safetyLimit As Long, ByVal threshold As Long, themeName As String)
+Private Sub SaveFormulaTracingSettings(maxDepth As Long, safetyLimit As Long, ByVal threshold As Long, _
+                                       ByVal secondLevelOn As Boolean, ByVal warningOn As Boolean, themeName As String)
     On Error GoTo ErrorHandler
     
     ' Save to the user's preferences (the registry on Windows, a plist on Mac)
     SaveSetting "Breakdown", "FormulaTracing", "MaxDepth", CStr(maxDepth)
     SaveSetting "Breakdown", "FormulaTracing", "SafetyLimit", CStr(safetyLimit)
     SaveSetting "Breakdown", "FormulaTracing", "SecondLevelThreshold", CStr(threshold)
+    SaveSetting "Breakdown", "FormulaTracing", "SecondLevelTracing", IIf(secondLevelOn, "1", "0")
+    SaveSetting "Breakdown", "FormulaTracing", "LargeTraceWarning", IIf(warningOn, "1", "0")
     SaveSetting "Breakdown", "FormulaTracing", "Theme", themeName
     
     Exit Sub

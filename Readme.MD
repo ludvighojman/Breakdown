@@ -21,7 +21,7 @@ Just a single file to download and you're good to go!!!
 | **Horizontal Consistency** | Marks each formula on the sheet green or red, depending on whether it matches the formula next to it. |
 | **Error Wrap** | Wraps the selected formulas in `IFERROR`. |
 | **Auto-color Numbers** | Colours the selection by the financial-modelling convention: blue inputs, black formulas, green links to other sheets, red external links and errors. Inputs also get a fill and border you design in Settings. |
-| **Settings** | Change the colours Auto-color Numbers uses, the fill and border of input cells, the Error Wrap fallback value, how deep traces go, when large traces stop at the first level, and the trace window's theme. |
+| **Settings** | Change the colours Auto-color Numbers uses, the fill and border of input cells, the Error Wrap fallback value, how deep traces go and whether they go past the first level, the large-trace warning, the trace window's theme, and Focus Cell. |
 
 ## Install
 
@@ -107,8 +107,11 @@ The trace window comes in a dark and a light theme. Choose one in **Settings →
 
 Large traces are kept in check so Excel stays responsive:
 
-- If a cell has more than 50 direct precedents (a range counts as all its cells, so `SUM(A1:A60)` counts as 60), Trace Precedents warns you first. If you continue, it lists only the cell's direct precedents, and the window shows **⚠ Second-level trace disabled**. Press Enter on any of them to trace from there. Change the limit with **Second-level precedent tracing threshold** in **Settings → Formula Tracing**.
+- By default, a trace lists only the cell's direct precedents (or dependents). Press Enter on any of them to trace from there. To list theirs as well, turn on **Enable second-level tracing** in **Settings → Formula Tracing**.
+- With it on, a cell with more than 50 direct precedents or dependents (a range counts as all its cells, so `SUM(A1:A60)` counts as 60) is still traced one level deep, and the window shows **⚠ Second-level trace disabled**. Change the limit with **Second-level tracing threshold**. To be asked before such a cell is traced, turn on **Warn before tracing cells over the threshold**.
 - A trace stops after 10,000 cells or 30 seconds. The window then shows **⚠ Trace stopped early**, and the count ends in "+". The traced cell's own references are always listed in full.
+
+One trace window is open at a time, across all your workbooks. While it's open, Trace Precedents and Trace Dependents ask you to close it first; Enter and Shift+Enter work inside it as before. Closing the traced workbook closes its trace window.
 
 ### Horizontal Consistency
 
@@ -151,6 +154,10 @@ Inputs also get a fill and a border. Design them under **Input cell format** in 
 **No fill** and **No border** keep the cell's own fill and borders. Choose both if you only want the input colour.
 
 A formula or error that is still in the input colour was an input before, for example one you replaced with a formula. The next time you run Auto-color Numbers on it, it also loses the fill and borders from the lists above. Other fills and borders are left alone.
+
+### Focus Cell
+
+Turn on **Settings → View → Focus Cell** to highlight the active cell's row and column while a trace window is open, so you can see where each row you select sits on the sheet. Breakdown turns on Excel's own Focus Cell when the window opens and turns it off when you close it. If you already had Focus Cell on from the View tab, it stays on. It doesn't change your workbooks or clear Undo, and you change its colour from **View → Focus Cell**. It needs Microsoft 365: version 2410 or later on Windows, or 16.91 or later on Mac.
 
 ### Keyboard shortcuts (Windows)
 

@@ -3,9 +3,14 @@ Option Explicit
 ' Border colour of a rounded box that has none (see CornerPicture)
 Public Const NO_BORDER As Long = -1
 
-' Default of Settings > Formula Tracing > Second-level precedent tracing
-' threshold (see SecondLevelThreshold)
+' Default of Settings > Formula Tracing > Second-level tracing threshold
+' (see SecondLevelThreshold)
 Public Const DEFAULT_SECOND_LEVEL_THRESHOLD As Long = 50
+
+' Excel's Focus Cell (View tab) highlights the active cell's row and column.
+' It is not in Excel's object model: it is read and switched through its
+' ribbon control. Microsoft 365 only (2410 on Windows, 16.91 on Mac).
+Private Const FOCUS_CELL_ID As String = "FocusActiveCell"
 
 ' Corner pictures made this session, keyed by size, colours and corner
 Private CornerPictures As Collection
@@ -45,18 +50,20 @@ Private ClearedSheets As Collection     ' Sheets whose tracer arrows the trace h
 Private EventsBefore As Boolean         ' Application.EnableEvents when the trace started
 Private TraceStart As Single            ' Timer when the trace started
 Private TraceStopped As String          ' "rows" or "time" once the budget is spent, else ""
-Private TraceNoun As String             ' "precedents" or "dependents", for the status bar
+Private TraceNoun As String             ' "precedents" or "dependents", for messages
 Private ShowedProgress As Boolean       ' The status bar shows the trace's progress
 Private StatusBefore As Variant         ' ... and showed this before it
 
 ' Open a trace window on the selected cell. history: the trace windows to
 ' return to with Shift+Enter; omitted from the ribbon, which starts a fresh
-' one. False if no window opened: nothing selected, or the user cancelled at
-' the warning for a cell with many direct precedents.
+' one. False if no window opened: another trace window is open, nothing is
+' selected, or the user cancelled at the warning for a cell with many direct
+' precedents.
 Public Function ShowTracePrecedents(Optional history As Collection) As Boolean
     Dim root As Range
     Dim listRows As Variant
     Dim notice As Variant
+    If Not MayStartTrace(history) Then Exit Function
     If Not GetTraceRoot(root) Then Exit Function
     If Not BuildTrace(root, True, listRows, notice) Then Exit Function
 
@@ -68,6 +75,7 @@ Public Function ShowTracePrecedents(Optional history As Collection) As Boolean
     frm.ConvertToTreeView listRows
     frm.SetHistory history
     Application.ScreenUpdating = True
+    If history Is Nothing Then StartTraceFocusCell
     frm.ShowAtDefaultPosition
     ShowTracePrecedents = True
 End Function
@@ -77,6 +85,7 @@ Public Function ShowTraceDependents(Optional history As Collection) As Boolean
     Dim root As Range
     Dim listRows As Variant
     Dim notice As Variant
+    If Not MayStartTrace(history) Then Exit Function
     If Not GetTraceRoot(root) Then Exit Function
     If Not BuildTrace(root, False, listRows, notice) Then Exit Function
 
@@ -87,12 +96,138 @@ Public Function ShowTraceDependents(Optional history As Collection) As Boolean
     frm.ConvertToTreeView listRows
     frm.SetHistory history
     Application.ScreenUpdating = True
+    If history Is Nothing Then StartTraceFocusCell
     frm.ShowAtDefaultPosition
     ShowTraceDependents = True
 End Function
 
-' The most direct precedents a cell can have for its trace to go past the
-' first level (Settings > Formula Tracing). The default when nothing valid is
+' One trace session at a time, across all open workbooks: a new trace from
+' the ribbon waits until the open trace window is closed. history: the
+' session a trace continues (Enter in a trace window), which may go ahead.
+Private Function MayStartTrace(history As Collection) As Boolean
+    If history Is Nothing Then
+        If TraceSessionOpen() Then
+            MsgBox "Please close the current breakdown window to continue.", vbExclamation, "Breakdown"
+            Exit Function
+        End If
+    End If
+    MayStartTrace = True
+End Function
+
+' True while a trace window is on screen for a workbook that is still open.
+' Nothing is stored about the session: it is read from the windows that are
+' loaded, so a closed window frees it at once. Windows left over are closed
+' here, so they can never block a new trace: one whose workbook has been
+' closed (with the hidden windows of its session), and hidden windows with no
+' window on screen.
+Public Function TraceSessionOpen() As Boolean
+    Dim traceWindow As Object
+    Dim found As Collection
+
+    ' Collect first: closing a window changes VBA.UserForms
+    Set found = TraceWindows(True)
+    For Each traceWindow In found
+        If traceWindow.TracedBookOpen() Then
+            TraceSessionOpen = True
+        Else
+            Unload traceWindow
+        End If
+    Next traceWindow
+    If TraceSessionOpen Then Exit Function
+
+    Set found = TraceWindows(False)
+    For Each traceWindow In found
+        traceWindow.CloseQuietly
+    Next traceWindow
+    EndTraceFocusCell
+End Function
+
+' The trace windows loaded now: those on screen (onScreen), or all of them
+Private Function TraceWindows(ByVal onScreen As Boolean) As Collection
+    Dim loadedForm As Object
+    Set TraceWindows = New Collection
+    For Each loadedForm In VBA.UserForms
+        If TypeOf loadedForm Is frmPrecedents Or TypeOf loadedForm Is frmDependents Then
+            If loadedForm.Visible Or Not onScreen Then TraceWindows.Add loadedForm
+        End If
+    Next loadedForm
+End Function
+
+' Closing the traced workbook ends its trace session. A trace window calls
+' this when its workbook is about to close; the close can still be cancelled
+' at Excel's save prompt, so the check runs once Excel is done with it.
+Public Sub CheckTraceSessionSoon()
+    On Error Resume Next
+    Application.OnTime Now, "'" & Replace(ThisWorkbook.Name, "'", "''") & "'!CheckTraceSession"
+End Sub
+
+' Close the trace window if its workbook is gone (run by CheckTraceSessionSoon).
+' If the close was cancelled instead, the session goes on, and so does Focus
+' Cell, which the window turned off while the workbook was still open.
+Public Sub CheckTraceSession()
+    On Error Resume Next
+    If TraceSessionOpen() Then StartTraceFocusCell
+End Sub
+
+' Settings > View > Focus Cell: whether trace windows turn on Excel's Focus
+' Cell while they are open. Off unless the user turns it on.
+Public Function TraceFocusCellEnabled() As Boolean
+    TraceFocusCellEnabled = (GetSetting("Breakdown", "View", "FocusCell", "0") = "1")
+End Function
+
+' A trace session starts: turn Focus Cell on if Settings asks for it and it
+' is off, and note (in the saved settings, so that it outlasts a crash) that
+' a trace turned it on, so the end of the session turns it off again. Focus
+' Cell the user turned on themselves is left on.
+Public Sub StartTraceFocusCell()
+    Dim isOn As Boolean
+    If Not TraceFocusCellEnabled() Then Exit Sub
+    If Not FocusCellState(isOn) Then Exit Sub
+    If isOn Then Exit Sub
+    If SetFocusCell(True) Then SaveSetting "Breakdown", "View", "FocusCellByTrace", "1"
+End Sub
+
+' A trace session ends: turn Focus Cell off if a trace turned it on. If it
+' can't be switched now, the note stays, for the next session's end.
+Public Sub EndTraceFocusCell()
+    If GetSetting("Breakdown", "View", "FocusCellByTrace", "0") <> "1" Then Exit Sub
+    If SetFocusCell(False) Then SaveSetting "Breakdown", "View", "FocusCellByTrace", "0"
+End Sub
+
+' Whether Excel's Focus Cell is on (isOn). False if this Excel has no Focus
+' Cell, or it can't be read now (with no workbook open, say).
+Public Function FocusCellState(isOn As Boolean) As Boolean
+    On Error GoTo Unavailable
+    isOn = Application.CommandBars.GetPressedMso(FOCUS_CELL_ID)
+    FocusCellState = True
+Unavailable:
+End Function
+
+' Turn Excel's Focus Cell on or off. False if it can't be switched.
+Public Function SetFocusCell(ByVal turnOn As Boolean) As Boolean
+    Dim isOn As Boolean
+    If Not FocusCellState(isOn) Then Exit Function
+    On Error GoTo Failed
+    If isOn <> turnOn Then Application.CommandBars.ExecuteMso FOCUS_CELL_ID
+    SetFocusCell = True
+Failed:
+End Function
+
+' Settings > Formula Tracing: whether a trace of precedents or dependents
+' goes past the first level. Off unless the user turns it on.
+Public Function SecondLevelTracingEnabled() As Boolean
+    SecondLevelTracingEnabled = (GetSetting("Breakdown", "FormulaTracing", "SecondLevelTracing", "0") = "1")
+End Function
+
+' Settings > Formula Tracing: whether to ask before tracing a cell with more
+' direct precedents (or dependents) than the threshold. Off unless the user
+' turns it on; the cell is traced one level deep either way.
+Public Function LargeTraceWarningEnabled() As Boolean
+    LargeTraceWarningEnabled = (GetSetting("Breakdown", "FormulaTracing", "LargeTraceWarning", "0") = "1")
+End Function
+
+' The most direct precedents (or dependents) a cell can have for its trace to
+' go past the first level (Settings > Formula Tracing). The default when nothing valid is
 ' saved, so existing users get it without setting anything.
 Public Function SecondLevelThreshold() As Long
     Dim saved As String
@@ -126,12 +261,14 @@ End Function
 ' row per traced cell, each the indented "  L1: [Book]Sheet!$A$1" line, its
 ' value and its formula. The window turns these rows into its tree.
 '
-' Before anything is traced past the cell itself, its direct precedents are
-' counted. More than the threshold in Settings asks the user first, and if
-' they go ahead only the first level is traced: its cells' own precedents
-' are never looked up. notice: Array(caption, explanation, incomplete) for
-' the window (see TraceNotice). False if the user cancels: nothing more is
-' traced and no window should open.
+' A trace goes past the first level only if second-level tracing is on in
+' Settings, and then only for a cell with no more direct precedents (or
+' dependents) than the threshold: they are counted before anything else is
+' traced. A cell with more is traced one level deep, after asking the user
+' if the warning is on in Settings. One level deep, the cells' own
+' precedents (or dependents) are never looked up. notice: Array(caption, explanation, incomplete) for the
+' window (see TraceNotice). False if the user cancels at the warning: nothing
+' more is traced and no window should open.
 Private Function BuildTrace(root As Range, blnPrecedents As Boolean, listRows As Variant, notice As Variant) As Boolean
     Dim processedCells As New Collection
     Dim rootReferences As String
@@ -156,15 +293,17 @@ Private Function BuildTrace(root As Range, blnPrecedents As Boolean, listRows As
 
     ' The traced cell's own references: found once, for the check and the trace
     rootReferences = GetDirectReferences(root, blnPrecedents)
-    If blnPrecedents Then
-        If CellCountExceeds(rootReferences, threshold) Then
+    If Not SecondLevelTracingEnabled() Then
+        maxDepth = 1
+    ElseIf CellCountExceeds(rootReferences, threshold) Then
+        If LargeTraceWarningEnabled() Then
             If Not ConfirmFirstLevelTrace(threshold) Then
                 EndTrace
                 Exit Function
             End If
-            firstLevelOnly = True
-            maxDepth = 1
         End If
+        firstLevelOnly = True
+        maxDepth = 1
     End If
 
     ' The time budget starts now, not before the user answered
@@ -259,13 +398,13 @@ End Function
 ' True if the user goes ahead, with first-level tracing only.
 Private Function ConfirmFirstLevelTrace(ByVal threshold As Long) As Boolean
     Dim message As String
-    message = "This cell contains more than " & Format$(threshold, "#,##0") & " direct precedents. " & _
+    message = "This cell contains more than " & Format$(threshold, "#,##0") & " direct " & TraceNoun & ". " & _
              "Analysing this cell may result in reduced performance or application instability. " & _
              "Second-level tracing will be automatically disabled to reduce computational load." & _
              vbNewLine & vbNewLine & "Do you want to continue anyway?"
     Application.ScreenUpdating = True
     ConfirmFirstLevelTrace = (MsgBox(message, vbOKCancel + vbExclamation + vbDefaultButton2, _
-                                     "Large number of precedents detected") = vbOK)
+                                     "Large number of " & TraceNoun & " detected") = vbOK)
     If ConfirmFirstLevelTrace Then Application.ScreenUpdating = False
 End Function
 
@@ -279,8 +418,9 @@ Private Function TraceNotice(ByVal firstLevelOnly As Boolean, ByVal threshold As
 
     If firstLevelOnly Then
         captionText = "Second-level trace disabled"
-        detail = "Second-level precedent tracing has been disabled because the number of direct " & _
-                 "precedents exceeds your configured threshold (" & Format$(threshold, "#,##0") & "). " & _
+        detail = "Second-level " & Left$(TraceNoun, Len(TraceNoun) - 1) & " tracing has been disabled " & _
+                 "because the number of direct " & TraceNoun & " exceeds your configured threshold (" & _
+                 Format$(threshold, "#,##0") & "). " & _
                  "This helps maintain application performance and stability. " & _
                  "You can adjust the threshold in Settings."
     End If
